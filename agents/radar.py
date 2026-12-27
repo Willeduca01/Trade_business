@@ -18,6 +18,7 @@ from tools.market_apis import fetch_brl_rate_yfinance, fetch_coingecko_trending
 from tools.mcp_client import query_mcp_servers
 
 STABLE_AND_FIAT_BASES = {
+    "USDT",
     "USDC",
     "FDUSD",
     "TUSD",
@@ -33,11 +34,14 @@ STABLE_AND_FIAT_BASES = {
     "AEUR",
     "USD1",
     "XUSD",
+    "USD",
 }
+ALLOWED_QUOTES = ("/USDT", "/USD")
 LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 MIN_QUOTE_VOLUME_USDT = 1_000_000.0
+FALLBACK_MIN_QUOTE_VOLUME = 100_000.0
 TOP_CANDIDATES_LIMIT = 10
-EXCHANGE_FALLBACK_ORDER = ("binance", "binanceus", "kraken")
+EXCHANGE_FALLBACK_ORDER = ("binance", "kraken", "coinbase", "binanceus")
 
 
 def _get_usdt_brl_rate(tickers: dict[str, Any]) -> tuple[float, str]:
@@ -89,8 +93,8 @@ def _ticker_metrics(ticker: dict[str, Any]) -> tuple[float, float, float] | None
     return price_f, float(pct), float(quote_vol)
 
 
-def _is_valid_spot_candidate(symbol: str, ticker: dict[str, Any]) -> bool:
-    if not symbol.endswith("/USDT"):
+def _is_valid_spot_candidate(symbol: str, ticker: dict[str, Any], min_volume: float) -> bool:
+    if not symbol.endswith(ALLOWED_QUOTES):
         return False
     base = symbol.split("/", 1)[0]
     if base in STABLE_AND_FIAT_BASES:
@@ -102,56 +106,74 @@ def _is_valid_spot_candidate(symbol: str, ticker: dict[str, Any]) -> bool:
     if metrics is None:
         return False
     price_f, _, quote_vol = metrics
-    return price_f > 0 and quote_vol >= MIN_QUOTE_VOLUME_USDT
+    return price_f > 0 and quote_vol >= min_volume
+
+
+def _collect_candidates_from_tickers(
+    tickers: dict[str, Any],
+    exchange_id: str,
+    usdt_brl: float,
+    budget: int,
+    min_volume: float,
+) -> list[dict[str, Any]]:
+    by_base: dict[str, dict[str, Any]] = {}
+    for symbol, ticker in tickers.items():
+        if not _is_valid_spot_candidate(symbol, ticker, min_volume=min_volume):
+            continue
+        price_usdt, pct_24h, quote_vol = _ticker_metrics(ticker)  # type: ignore[misc]
+        base = symbol.split("/", 1)[0]
+        existing = by_base.get(base)
+        if existing and existing["volume_24h_usdt"] >= quote_vol:
+            continue
+        price_brl = price_usdt * usdt_brl
+        by_base[base] = {
+            "symbol": symbol,
+            "base": base,
+            "exchange": exchange_id,
+            "price_usdt": price_usdt,
+            "price_brl": price_brl,
+            "custo_meta_usdt": price_usdt * budget,
+            "custo_meta_brl": price_brl * budget,
+            "change_24h_pct": pct_24h,
+            "volume_24h_usdt": quote_vol,
+        }
+    rows = list(by_base.values())
+    rows.sort(key=lambda item: item["change_24h_pct"], reverse=True)
+    return rows
 
 
 def fetch_top_candidates(
     budget: int,
     limit: int = TOP_CANDIDATES_LIMIT,
 ) -> tuple[float, list[dict[str, Any]], str, str]:
-    tickers: dict[str, Any] = {}
-    exchange_id = ""
     last_error: Exception | None = None
 
     for candidate_ex in EXCHANGE_FALLBACK_ORDER:
         try:
             exchange = get_exchange(candidate_ex)
             tickers = exchange.fetch_tickers()
-            exchange_id = candidate_ex
-            break
+            usdt_brl, brl_source = _get_usdt_brl_rate(tickers)
+
+            rows = _collect_candidates_from_tickers(
+                tickers, candidate_ex, usdt_brl, budget, min_volume=MIN_QUOTE_VOLUME_USDT
+            )
+            if len(rows) < 3:
+                rows = _collect_candidates_from_tickers(
+                    tickers, candidate_ex, usdt_brl, budget, min_volume=FALLBACK_MIN_QUOTE_VOLUME
+                )
+            if len(rows) >= 3:
+                return usdt_brl, rows[:limit], brl_source, candidate_ex
+
+            log_agent(
+                "RADAR",
+                f"Exchange '{candidate_ex}' retornou apenas {len(rows)} candidatas elegíveis. Tentando próxima exchange...",
+            )
+            last_error = RuntimeError(f"Apenas {len(rows)} candidatas elegíveis em {candidate_ex}.")
         except Exception as exc:
             last_error = exc
             log_agent("RADAR", f"Exchange '{candidate_ex}' indisponível ({exc}). Tentando fallback...")
 
-    if not exchange_id:
-        raise RuntimeError(f"Nenhuma exchange pública acessível ({last_error}).")
-
-    usdt_brl, brl_source = _get_usdt_brl_rate(tickers)
-
-    rows: list[dict[str, Any]] = []
-    for symbol, ticker in tickers.items():
-        if not _is_valid_spot_candidate(symbol, ticker):
-            continue
-        price_usdt, pct_24h, quote_vol = _ticker_metrics(ticker)  # type: ignore[misc]
-        price_brl = price_usdt * usdt_brl
-        rows.append(
-            {
-                "symbol": symbol,
-                "base": symbol.split("/", 1)[0],
-                "exchange": exchange_id,
-                "price_usdt": price_usdt,
-                "price_brl": price_brl,
-                "custo_meta_usdt": price_usdt * budget,
-                "custo_meta_brl": price_brl * budget,
-                "change_24h_pct": pct_24h,
-                "volume_24h_usdt": quote_vol,
-            }
-        )
-
-    rows.sort(key=lambda item: item["change_24h_pct"], reverse=True)
-    if len(rows) < 3:
-        raise RuntimeError(f"Apenas {len(rows)} candidatas elegíveis encontradas em {exchange_id}.")
-    return usdt_brl, rows[:limit], brl_source, exchange_id
+    raise RuntimeError(f"Nenhuma exchange pública acessível com candidatas suficientes ({last_error}).")
 
 
 def _parse_top3(text: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -179,7 +201,7 @@ def _parse_top3(text: str, candidates: list[dict[str, Any]]) -> list[dict[str, A
 
 def radar_node(state: AgentState) -> dict[str, Any]:
     budget = int(state.get("budget_meta_moedas", 100))
-    log_agent("RADAR", f"Iniciando varredura 24h na Binance (modelo: {get_model_name(False)}, meta: {budget} un.)...")
+    log_agent("RADAR", f"Iniciando varredura 24h nas exchanges públicas (modelo: {get_model_name(False)}, meta: {budget} un.)...")
 
     llm = get_llm(use_leao=False)
     fontes: list[str] = []
@@ -217,15 +239,15 @@ def radar_node(state: AgentState) -> dict[str, Any]:
 Meta do investidor: acumular exatamente **{budget} unidades** de uma moeda.
 Cotação de referência: 1 USD/USDT = R$ {usdt_brl:.4f} (fonte: {brl_source}).
 
-Abaixo estão as {len(candidates)} moedas spot /USDT com maior alta nas últimas 24h na Binance (volume >= 1M USDT, sem stablecoins nem tokens alavancados):
+Abaixo estão as {len(candidates)} moedas spot (/USDT ou /USD) com maior alta nas últimas 24h na exchange `{exchange_id}` (sem stablecoins nem tokens alavancados):
 ```json
 {payload}
 ```
 {trending_block}{mcp_block}
 Sua tarefa:
 1. Na **primeira linha** da sua resposta, escreva exatamente no formato:
-`TOP3: SIMBOLO1/USDT, SIMBOLO2/USDT, SIMBOLO3/USDT`
-Escolhendo as 3 melhores candidatas equilibrando alta 24h, liquidez (volume 24h), destaque trending (se coincidir) e viabilidade de custo para acumular {budget} unidades.
+`TOP3: SIMBOLO1, SIMBOLO2, SIMBOLO3`
+(Use os símbolos exatos da lista acima, ex: `BTC/USDT` ou `BTC/USD`, equilibrando alta 24h, liquidez/volume 24h, destaque trending se coincidir e viabilidade de custo para acumular {budget} unidades.)
 2. Logo abaixo, escreva um relatório conciso em Markdown (pt-BR) contendo:
    - Uma tabela com as 10 candidatas (Símbolo, Preço USDT, Alta 24h %, Volume 24h USDT, Custo p/ {budget} un. em USDT e BRL).
    - A justificativa objetiva de por que as 3 moedas escolhidas avançam para análise profunda.

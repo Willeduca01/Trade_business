@@ -24,8 +24,9 @@ LARGE_TRADE_MULTIPLIER = 5.0
 def fetch_whale_snapshot(exchange: Any, symbol: str) -> dict[str, Any]:
     # 1. Order book depth & whale walls
     book = exchange.fetch_order_book(symbol, limit=100)
-    bids = [(float(p), float(q), float(p) * float(q)) for p, q in book.get("bids", [])]
-    asks = [(float(p), float(q), float(p) * float(q)) for p, q in book.get("asks", [])]
+    # Some exchanges (e.g. Kraken) return [price, qty, timestamp] per order book level
+    bids = [(float(lv[0]), float(lv[1]), float(lv[0]) * float(lv[1])) for lv in book.get("bids", []) if len(lv) >= 2]
+    asks = [(float(lv[0]), float(lv[1]), float(lv[0]) * float(lv[1])) for lv in book.get("asks", []) if len(lv) >= 2]
 
     best_bid = bids[0][0] if bids else 0.0
     best_ask = asks[0][0] if asks else 0.0

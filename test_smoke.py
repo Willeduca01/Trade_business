@@ -141,6 +141,18 @@ def main() -> None:
     assert 0.0 <= whale["order_book"]["bid_share_pct"] <= 100.0
     print(f"[OK] {exchange_id}/pandas-ta+fallback/orderbook: {sample_symbol} (RSI={tech['rsi_14']}/{tech_pd['rsi_14']}, USD/BRL={usdt_brl:.4f} via {brl_source})")
 
+    # Verify US Streamlit Cloud fallback path (binance geo-blocked -> kraken /USD)
+    with patch("agents.radar.EXCHANGE_FALLBACK_ORDER", ("kraken",)):
+        kr_brl, kr_cands, _, kr_ex = fetch_top_candidates(budget=100, limit=5)
+        assert kr_ex == "kraken" and len(kr_cands) >= 3 and kr_brl > 0
+        kr_sym = kr_cands[0]["symbol"]
+        kr_client = get_exchange("kraken")
+        kr_tech = fetch_technical_snapshot(kr_client, kr_sym)
+        assert kr_tech["rsi_14"] == kr_tech["rsi_14"]
+        kr_whale = fetch_whale_snapshot(kr_client, kr_sym)
+        assert 0.0 <= kr_whale["order_book"]["bid_share_pct"] <= 100.0
+    print(f"[OK] Fallback Kraken (EUA): {len(kr_cands)} candidatas, {kr_sym} (RSI={kr_tech['rsi_14']})")
+
     # 3. RPC layer: unconfigured -> (None, []), live EVM public RPC, mocked Solana RPC
     with patch.dict(os.environ, {"EVM_RPC_URL": "", "SOLANA_RPC_URL": ""}, clear=False):
         rpc_data, rpc_srcs = fetch_onchain_whale_activity()
