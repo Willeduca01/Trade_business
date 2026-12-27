@@ -1,0 +1,11 @@
+langgraph
+langchain-google-genai
+langchain-mcp-adapters
+ccxt
+pandas>=2.3.2,<3
+pandas-ta>=0.4.71b0
+requests
+python-dotenv
+web3
+yfinance
+streamlit

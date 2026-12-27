@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "ccxt-mcp": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "ccxt-mcp"]
+    },
+    "coingecko-mcp": {
+      "transport": "streamable_http",
+      "url": "https://mcp.api.coingecko.com/mcp"
+    },
+    "tradingview-mcp": {
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["tradingview-mcp-server"]
+    },
+    "whale-tracker-mcp": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "whale-tracker-mcp"]
+    }
+  }
+}
