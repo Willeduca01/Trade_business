@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from agents import AgentState, extract_text, get_llm, get_model_name, log_agent
+from agents import AgentState, extract_text, get_llm, get_model_name, log_agent, make_event, short_source_label
 from tools.market_apis import fetch_macro_context
 
 
@@ -25,8 +25,15 @@ def leao_node(state: AgentState) -> dict[str, Any]:
         else "Indisponível nesta rodada."
     )
 
+    debate = state.get("debate_reuniao", [])
+    debate_block = (
+        f"```json\n{json.dumps(debate, indent=2, ensure_ascii=False)}\n```"
+        if debate
+        else "Sem registro de debate."
+    )
+
     prompt = f"""Você é o agente LEÃO, o gestor/decisor final de uma mesa de análise de criptomoedas.
-Sua missão é cruzar criticamente os 3 relatórios abaixo + o contexto macroeconômico (S&P 500 `^GSPC` e Dólar `BRL=X`), identificar confluências e contradições (ex: alta forte com RSI sobrecomprado ou parede de venda de baleias logo acima), e cravar UMA única moeda vencedora para a meta de acumular **{budget} unidades**.
+Sua missão é cruzar criticamente os 3 relatórios abaixo + o debate da Sala de Reuniões + o contexto macroeconômico (S&P 500 `^GSPC` e Dólar `BRL=X`), identificar confluências e contradições (ex: alta forte com RSI sobrecomprado ou parede de venda de baleias logo acima), e cravar UMA única moeda vencedora para a meta de acumular **{budget} unidades**.
 
 ## Contexto Macroeconômico (yfinance)
 {macro_block}
@@ -45,6 +52,9 @@ Sua missão é cruzar criticamente os 3 relatórios abaixo + o contexto macroeco
 ## Relatório 3 — RASTREADOR (Baleias, Order Book, Liquidez & On-Chain)
 {state.get("relatorio_baleias", "")}
 
+## Síntese do Debate na Sala de Reuniões
+{debate_block}
+
 Estruture a Tese Final em Markdown (pt-BR) exatamente com estas seções:
 1. **Resumo Executivo & Veredito** — Crave de forma direta qual é a moeda vencedora (1 símbolo) e em até 3 frases o porquê, considerando o humor macro.
 2. **Tabela Comparativa (Top 3)** — Custo para {budget} unidades (USDT e BRL), sinal técnico/TVL, sinal de baleias/fluxo e risco principal.
@@ -57,4 +67,6 @@ Não invente números que não estejam nos relatórios acima."""
     llm = get_llm(use_leao=True)
     tese = extract_text(llm.invoke(prompt))
     log_agent("LEAO", f"Tese final concluída | Fontes: {', '.join(fontes) if fontes else 'relatórios internos'}")
-    return {"tese_final_leao": tese, "fontes_dados": {"leao": fontes}}
+    summary = "Tese final consolidada com contexto macro (^GSPC, BRL=X)." if macro else "Tese final consolidada."
+    event = make_event("leao", "estacao_leao", "done", summary, short_source_label(fontes))
+    return {"tese_final_leao": tese, "fontes_dados": {"leao": fontes}, "event_log": [event]}

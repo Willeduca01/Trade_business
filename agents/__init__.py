@@ -20,14 +20,20 @@ def _merge_fontes(left: dict[str, list[str]] | None, right: dict[str, list[str]]
     return merged
 
 
+def _append_events(left: list[dict[str, Any]] | None, right: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return [*(left or []), *(right or [])]
+
+
 class AgentState(TypedDict):
     budget_meta_moedas: int
     top_coins: list[dict[str, Any]]
     relatorio_radar: str
     relatorio_analista: str
     relatorio_baleias: str
+    debate_reuniao: list[dict[str, Any]]
     tese_final_leao: str
     fontes_dados: Annotated[dict[str, list[str]], _merge_fontes]
+    event_log: Annotated[list[dict[str, Any]], _append_events]
 
 
 def classify_source_tags(sources: list[str]) -> list[str]:
@@ -43,6 +49,24 @@ def classify_source_tags(sources: list[str]) -> list[str]:
         if tag not in tags:
             tags.append(tag)
     return tags
+
+
+def short_source_label(sources: list[str]) -> str:
+    tags = classify_source_tags(sources)
+    short_map = {"MCP": "MCP", "API direta": "API", "RPC": "RPC"}
+    labels = [short_map[t] for t in tags if t in short_map]
+    return " + ".join(labels) if labels else "API"
+
+
+def make_event(agent: str, room: str, status: str, summary: str, source: str = "") -> dict[str, str]:
+    return {
+        "agent": agent,
+        "room": room,
+        "status": status,
+        "summary": summary.strip(),
+        "source": source.strip(),
+        "timestamp": datetime.now().strftime("%H:%M:%S"),
+    }
 
 
 def log_agent(agent: str, message: str) -> None:

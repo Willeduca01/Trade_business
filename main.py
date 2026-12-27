@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 from agents import classify_source_tags, get_model_name, log_agent
 from graph import build_graph
+from tools.db import is_db_configured, save_run_to_db
 from tools.mcp_client import is_mcp_enabled
 
 AGENT_LABELS = (
@@ -57,23 +58,30 @@ def save_report(
     return out_path
 
 
-def run_analysis(budget: int) -> tuple[dict[str, Any], Path]:
-    initial_state = {
+def make_initial_state(budget: int) -> dict[str, Any]:
+    return {
         "budget_meta_moedas": budget,
         "top_coins": [],
         "relatorio_radar": "",
         "relatorio_analista": "",
         "relatorio_baleias": "",
+        "debate_reuniao": [],
         "tese_final_leao": "",
         "fontes_dados": {},
+        "event_log": [],
     }
+
+
+def run_analysis(budget: int) -> tuple[dict[str, Any], Path]:
     app = build_graph()
-    result = app.invoke(initial_state)
+    result = app.invoke(make_initial_state(budget))
     report_path = save_report(
         result["tese_final_leao"],
         budget=budget,
         fontes_dados=result.get("fontes_dados", {}),
     )
+    if is_db_configured():
+        save_run_to_db(result, budget=budget)
     return result, report_path
 
 
@@ -108,7 +116,7 @@ def main() -> int:
 
     print("=" * 64)
     print("CRYPTO LEÃO — Análise Multi-Agente (LangGraph + Gemini)")
-    print(f"Meta: {args.budget} moedas | Fluxo: radar -> (analista || rastreador) -> leao")
+    print(f"Meta: {args.budget} moedas | Fluxo: radar -> (analista || rastreador) -> reuniao -> leao")
     print(f"WORKER_MODEL: {get_model_name(False)} | LEAO_MODEL: {get_model_name(True)}")
     print(f"USE_MCP: {is_mcp_enabled()} | RPC EVM: {evm_status} | RPC Solana: {sol_status}")
     print("=" * 64, flush=True)

@@ -3,7 +3,16 @@ from typing import Any
 
 import pandas as pd
 
-from agents import AgentState, extract_text, get_exchange, get_llm, get_model_name, log_agent
+from agents import (
+    AgentState,
+    extract_text,
+    get_exchange,
+    get_llm,
+    get_model_name,
+    log_agent,
+    make_event,
+    short_source_label,
+)
 from tools.market_apis import fetch_defillama_liquidity_flow
 from tools.mcp_client import query_mcp_servers
 from tools.rpc_client import fetch_onchain_whale_activity
@@ -191,4 +200,12 @@ Gere um relatório objetivo em Markdown (pt-BR) avaliando cada uma das 3 moedas:
 
     relatorio = extract_text(llm.invoke(prompt))
     log_agent("RASTREADOR", f"Relatório concluído | Fontes: {', '.join(fontes)}")
-    return {"relatorio_baleias": relatorio, "fontes_dados": {"rastreador": fontes}}
+    summary = f"Order book e fluxo analisados para {', '.join(symbols)}" + (
+        f" | On-chain: {', '.join(rpc_sources)}" if rpc_sources else ""
+    )
+    event = make_event("rastreador", "estacao_rastreador", "done", summary, short_source_label(fontes))
+    return {
+        "relatorio_baleias": relatorio,
+        "fontes_dados": {"rastreador": fontes},
+        "event_log": [event],
+    }

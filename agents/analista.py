@@ -10,7 +10,16 @@ try:
 except ImportError:
     ta = None
 
-from agents import AgentState, extract_text, get_exchange, get_llm, get_model_name, log_agent
+from agents import (
+    AgentState,
+    extract_text,
+    get_exchange,
+    get_llm,
+    get_model_name,
+    log_agent,
+    make_event,
+    short_source_label,
+)
 from tools.market_apis import fetch_defillama_protocol_health
 from tools.mcp_client import query_mcp_servers
 
@@ -212,4 +221,12 @@ Gere um parecer objetivo em Markdown (pt-BR) avaliando cada uma das 3 moedas:
 
     relatorio = extract_text(llm.invoke(prompt))
     log_agent("ANALISTA", f"Parecer concluído | Fontes: {', '.join(fontes)}")
-    return {"relatorio_analista": relatorio, "fontes_dados": {"analista": fontes}}
+    summary = f"OHLCV + {ta_engine} analisados para {', '.join(symbols)}" + (
+        f" (+TVL DeFiLlama em {defillama_hits})" if defillama_hits else ""
+    )
+    event = make_event("analista", "estacao_analista", "done", summary, short_source_label(fontes))
+    return {
+        "relatorio_analista": relatorio,
+        "fontes_dados": {"analista": fontes},
+        "event_log": [event],
+    }

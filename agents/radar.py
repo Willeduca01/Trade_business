@@ -4,7 +4,16 @@ from typing import Any
 
 import requests
 
-from agents import AgentState, extract_text, get_exchange, get_llm, get_model_name, log_agent
+from agents import (
+    AgentState,
+    extract_text,
+    get_exchange,
+    get_llm,
+    get_model_name,
+    log_agent,
+    make_event,
+    short_source_label,
+)
 from tools.market_apis import fetch_brl_rate_yfinance, fetch_coingecko_trending
 from tools.mcp_client import query_mcp_servers
 
@@ -226,4 +235,11 @@ Não invente números além dos fornecidos."""
     top_3 = _parse_top3(relatorio, candidates)
 
     log_agent("RADAR", f"Top 3 selecionadas: {', '.join(c['symbol'] for c in top_3)} | Fontes: {', '.join(fontes)}")
-    return {"top_coins": top_3, "relatorio_radar": relatorio, "fontes_dados": {"radar": fontes}}
+    summary = f"Top 3: {', '.join(c['symbol'] for c in top_3)} | USD/BRL R$ {usdt_brl:.4f} ({exchange_id})"
+    event = make_event("radar", "estacao_radar", "done", summary, short_source_label(fontes))
+    return {
+        "top_coins": top_3,
+        "relatorio_radar": relatorio,
+        "fontes_dados": {"radar": fontes},
+        "event_log": [event],
+    }

@@ -12,7 +12,10 @@ from agents.analista import fetch_technical_snapshot
 from agents.radar import fetch_top_candidates
 from agents.rastreador import fetch_whale_snapshot
 from graph import build_graph
-from main import save_report
+from main import make_initial_state, save_report
+from office_view import build_live_payload, build_office_html, build_simulation_payload
+from agents.reuniao import _parse_debate_json
+from tools.db import is_db_configured, list_recent_runs, load_run_from_db, save_run_to_db
 from tools.market_apis import (
     fetch_coingecko_trending,
     fetch_defillama_liquidity_flow,
@@ -42,6 +45,13 @@ class _FakeLLM:
                 return _FakeResponse("Relatório mock do Analista.")
             if "RASTREADOR" in prompt:
                 return _FakeResponse("Relatório mock do Rastreador.")
+            if "array JSON" in prompt:
+                return _FakeResponse(
+                    '[{"agent":"radar","position":"Momentum","coin":"BIGTIME/USDT","quantity":100,"message":"Alta 24h forte."},'
+                    '{"agent":"analista","position":"Técnico","coin":"BIGTIME/USDT","quantity":100,"message":"RSI saudável."},'
+                    '{"agent":"rastreador","position":"Liquidez","coin":"BIGTIME/USDT","quantity":80,"message":"Suporte firme."},'
+                    '{"agent":"leao","position":"Consenso","coin":"BIGTIME/USDT","quantity":80,"message":"Fechado em 80 un."}]'
+                )
         if self.role == "leao":
             assert "Relatório mock do Radar." in prompt
             assert "Relatório mock do Analista." in prompt
@@ -146,7 +156,7 @@ def main() -> None:
     assert sol["watched_wallets"][0]["recent_signatures"][0]["signature"] == "sig_mock_1"
     print(f"[OK] Camada RPC: EVM bloco #{evm['block_number']} (ao vivo) + Solana mock verificados.")
 
-    # 4. Full parallel LangGraph execution with fontes_dados merging + model routing + report file
+    # 4. Full parallel LangGraph execution with reuniao, event_log, fontes_dados, model routing & report file
     calls: list[str] = []
 
     def fake_get_llm(use_leao: bool = False):
@@ -157,24 +167,34 @@ def main() -> None:
         patch("agents.radar.get_llm", side_effect=fake_get_llm),
         patch("agents.analista.get_llm", side_effect=fake_get_llm),
         patch("agents.rastreador.get_llm", side_effect=fake_get_llm),
+        patch("agents.reuniao.get_llm", side_effect=fake_get_llm),
         patch("agents.leao.get_llm", side_effect=fake_get_llm),
         patch("agents.analista._fetch_coingecko_fundamentals", return_value={}),
     ):
         app = build_graph()
-        state = app.invoke(
-            {
-                "budget_meta_moedas": 100,
-                "top_coins": [],
-                "relatorio_radar": "",
-                "relatorio_analista": "",
-                "relatorio_baleias": "",
-                "tese_final_leao": "",
-                "fontes_dados": {},
-            }
-        )
+        state = app.invoke(make_initial_state(100))
 
     assert len(state["top_coins"]) == 3
-    assert calls.count("worker") == 3 and calls.count("leao") == 1 and calls[-1] == "leao"
+    assert calls.count("worker") == 4 and calls.count("leao") == 1 and calls[-1] == "leao", f"Calls inesperadas: {calls}"
+    assert len(state["debate_reuniao"]) == 4, f"Debate inesperado: {state['debate_reuniao']}"
+    assert len(state["event_log"]) == 5, f"event_log inesperado: {state['event_log']}"
+
+    # Verify fallback debate parser handles non-JSON LLM output gracefully
+    fb_debate = _parse_debate_json("texto sem json nenhum", state["top_coins"], 100)
+    assert len(fb_debate) == 4 and fb_debate[-1]["agent"] == "leao"
+
+    # Verify office_view HTML generation for idle, live, and simulation + safe script escaping
+    for payload in (
+        build_live_payload(None, budget=100),
+        build_live_payload({**state, "tese_final_leao": "teste </script><script>alert(1)</script>"}, budget=100),
+        build_simulation_payload(budget=100),
+    ):
+        html = build_office_html(payload)
+        for room in ("sala_descanso", "estacao_radar", "estacao_analista", "estacao_rastreador", "estacao_leao", "sala_reunioes"):
+            assert f'id="room-{room}"' in html, f"Ambiente ausente no SVG: {room}"
+        assert 'id="svg-avatars-layer"' in html, "Camada nativa SVG de avatares ausente"
+        assert "</script><script>alert(1)" not in html, "JSON embutido não escapou </script>!"
+
     fontes = state["fontes_dados"]
     for agent_key in ("radar", "analista", "rastreador", "leao"):
         assert agent_key in fontes and len(fontes[agent_key]) > 0, f"fontes_dados ausente para {agent_key}: {fontes}"
@@ -190,7 +210,95 @@ def main() -> None:
         assert "Fontes de dados por agente:" in content
         assert "Tese Final Mock" in content
 
-    print(f"[OK] Grafo paralelo, fontes_dados ({list(fontes.keys())}), roteamento {calls} e relatório verificados.")
+    print(f"[OK] Grafo paralelo + reuniao + event_log + office_view, fontes_dados ({list(fontes.keys())}), roteamento {calls} e relatório verificados.")
+
+    # 5. Supabase schema + tools/db.py (unconfigured no-op + mocked PostgREST round-trip)
+    schema_path = Path(__file__).resolve().parent / "supabase" / "schema.sql"
+    schema_sql = schema_path.read_text(encoding="utf-8").lower()
+    for token in (
+        "public.analysis_runs",
+        "public.run_top_coins",
+        "public.run_debate_messages",
+        "public.run_events",
+        "public.v_recent_runs",
+        "enable row level security",
+    ):
+        assert token in schema_sql, f"Trecho ausente no schema.sql: {token}"
+
+    with patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "", "SUPABASE_KEY": ""}):
+        assert not is_db_configured()
+        assert save_run_to_db(state, budget=100) is None
+        assert list_recent_runs() == []
+
+    seen_headers: list[dict[str, str]] = []
+    mock_run_id = "11111111-1111-1111-1111-111111111111"
+
+    class _DbResp:
+        def __init__(self, data):
+            self._data = data
+            self.status_code = 200
+            self.text = ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    def _fake_db_post(url, headers=None, json=None, timeout=10):
+        seen_headers.append(dict(headers or {}))
+        if url.endswith("/analysis_runs"):
+            return _DbResp([{"id": mock_run_id}])
+        return _DbResp([])
+
+    def _fake_db_get(url, params=None, headers=None, timeout=10):
+        seen_headers.append(dict(headers or {}))
+        if url.endswith("/analysis_runs"):
+            return _DbResp(
+                [
+                    {
+                        "id": mock_run_id,
+                        "created_at": "2026-12-27T11:40:00Z",
+                        "budget_meta_moedas": 100,
+                        "status": "completed",
+                        "winner_coin": "BIGTIME/USDT",
+                        "winner_quantity": 80,
+                        "relatorio_radar": state["relatorio_radar"],
+                        "relatorio_analista": state["relatorio_analista"],
+                        "relatorio_baleias": state["relatorio_baleias"],
+                        "tese_final_leao": state["tese_final_leao"],
+                        "fontes_dados": state["fontes_dados"],
+                    }
+                ]
+            )
+        if url.endswith("/run_top_coins"):
+            return _DbResp(state["top_coins"])
+        if url.endswith("/run_debate_messages"):
+            return _DbResp(state["debate_reuniao"])
+        if url.endswith("/run_events"):
+            return _DbResp(state["event_log"])
+        return _DbResp([])
+
+    with (
+        patch.dict(os.environ, {"SUPABASE_URL": "https://mock.supabase.co", "SUPABASE_SECRET_KEY": "sb_secret_mock"}),
+        patch("tools.db.requests.post", side_effect=_fake_db_post),
+        patch("tools.db.requests.get", side_effect=_fake_db_get),
+    ):
+        assert save_run_to_db(state, budget=100) == mock_run_id
+        assert len(list_recent_runs(limit=5)) == 1
+        reloaded = load_run_from_db(mock_run_id)
+        assert reloaded is not None
+        assert reloaded["tese_final_leao"] == state["tese_final_leao"]
+        assert len(reloaded["debate_reuniao"]) == len(state["debate_reuniao"])
+        assert len(reloaded["event_log"]) == len(state["event_log"])
+
+    assert seen_headers, "Nenhuma requisição DB mockada"
+    for h in seen_headers:
+        assert h.get("apikey") == "sb_secret_mock"
+        assert h.get("Authorization") == "Bearer sb_secret_mock"
+        assert "mozilla" not in h.get("User-Agent", "").lower()
+
+    print("[OK] Schema Supabase e cliente tools/db.py (save/list/load + headers sb_secret_) verificados.")
 
 
 if __name__ == "__main__":
