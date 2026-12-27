@@ -102,7 +102,7 @@ if run_btn:
         accumulated = make_initial_state(int(budget))
         current_stage = "radar"
         completed_stages: list[str] = []
-        prev_positions = {"radar": "home", "analista": "home", "rastreador": "home", "leao": "home"}
+        prev_positions = {"radar": "descanso", "analista": "descanso", "rastreador": "descanso", "leao": "descanso"}
 
         # Show Radar walking out of the lounge immediately when the run starts
         initial_stage_payload = build_stage_payload(
@@ -116,7 +116,7 @@ if run_btn:
         progress_slot.info("Estágio atual: **Radar** iniciando varredura...")
         caption_slot.caption("Execução ao vivo — acompanhe os agentes se movendo entre as estações.")
         with office_slot.container():
-            render_office(initial_stage_payload, height=620)
+            render_office(initial_stage_payload, height=780)
 
         try:
             app_graph = build_graph()
@@ -143,7 +143,7 @@ if run_btn:
                     )
                     prev_positions = {k: v["pos"] for k, v in stage_payload["agents_live"].items()}
                     with office_slot.container():
-                        render_office(stage_payload, height=620)
+                        render_office(stage_payload, height=780)
 
             report_path = save_report(
                 accumulated.get("tese_final_leao", ""),
@@ -184,7 +184,7 @@ with tab_office:
 
     payload = build_live_payload(result=result, budget=active_budget, error_info=last_error)
     with office_slot.container():
-        render_office(payload, height=620)
+        render_office(payload, height=780)
 
 with tab_reports:
     with st.expander("🗄️ Histórico de Rodadas (Supabase)", expanded=False):

@@ -13,7 +13,13 @@ from agents.radar import fetch_top_candidates
 from agents.rastreador import fetch_whale_snapshot
 from graph import build_graph
 from main import make_initial_state, save_report
-from office_view import build_live_payload, build_office_html, build_simulation_payload, build_stage_payload
+from office_view import (
+    build_live_payload,
+    build_office_html,
+    build_simulation_payload,
+    build_stage_payload,
+    load_office_assets,
+)
 from agents.reuniao import _parse_debate_json
 from agents.leao import leao_node
 from tools.db import is_db_configured, list_recent_runs, load_run_from_db, save_run_to_db
@@ -203,6 +209,20 @@ def main() -> None:
         sh = build_office_html(sp)
         assert "showLiveStage" in sh and "live_stage" in sh
 
+    # Verify real agent sprites load as Base64 PNGs and zero-crash SVG fallback works if assets dir is empty
+    bg_uri, sprite_uris, missing_real = load_office_assets()
+    assert bg_uri.startswith("data:image/"), "Background URI inválida"
+    for k in ("radar", "analista", "rastreador", "leao"):
+        assert sprite_uris[k].startswith("data:image/png;base64,"), f"Sprite real ausente para {k}"
+    with tempfile.TemporaryDirectory() as empty_assets:
+        fb_bg, fb_sprites, fb_missing = load_office_assets(assets_dir=Path(empty_assets))
+        assert fb_bg.startswith("data:image/svg+xml;base64,")
+        assert len(fb_missing) == 5, f"Esperado 5 assets faltantes no fallback, obtido {fb_missing}"
+        for k in ("radar", "analista", "rastreador", "leao"):
+            assert fb_sprites[k].startswith("data:image/svg+xml;base64,")
+        fb_html = build_office_html(build_live_payload(None, budget=100), assets_dir=Path(empty_assets))
+        assert "Fallback SVG ativo" in fb_html
+
     # Verify office_view HTML generation for idle, live, and simulation + safe script escaping
     for payload in (
         build_live_payload(None, budget=100),
@@ -210,9 +230,8 @@ def main() -> None:
         build_simulation_payload(budget=100),
     ):
         html = build_office_html(payload)
-        for room in ("sala_descanso", "estacao_radar", "estacao_analista", "estacao_rastreador", "estacao_leao", "sala_reunioes"):
-            assert f'id="room-{room}"' in html, f"Ambiente ausente no SVG: {room}"
-        assert 'id="svg-avatars-layer"' in html, "Camada nativa SVG de avatares ausente"
+        for token in ("ROOM_COORDS", "WAYPOINTS", "team-bar", "btn-calib", 'id="actors-layer"', 'id="bubbles-layer"'):
+            assert token in html, f"Estrutura esperada ausente no HTML: {token}"
         assert "</script><script>alert(1)" not in html, "JSON embutido não escapou </script>!"
 
     fontes = state["fontes_dados"]
