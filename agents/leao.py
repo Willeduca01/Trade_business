@@ -64,9 +64,29 @@ Estruture a Tese Final em Markdown (pt-BR) exatamente com estas seções:
 
 Não invente números que não estejam nos relatórios acima."""
 
-    llm = get_llm(use_leao=True)
-    tese = extract_text(llm.invoke(prompt))
-    log_agent("LEAO", f"Tese final concluída | Fontes: {', '.join(fontes) if fontes else 'relatórios internos'}")
-    summary = "Tese final consolidada com contexto macro (^GSPC, BRL=X)." if macro else "Tese final consolidada."
+    used_model = leao_model
+    worker_model = get_model_name(use_leao=False)
+    try:
+        tese = extract_text(get_llm(use_leao=True).invoke(prompt))
+    except Exception as exc:
+        err_text = str(exc).upper()
+        is_quota_or_missing = any(
+            token in err_text for token in ("429", "RESOURCE_EXHAUSTED", "QUOTA", "NOT_FOUND", "404")
+        )
+        if not is_quota_or_missing or leao_model == worker_model:
+            raise
+        log_agent(
+            "LEAO",
+            f"Modelo forte '{leao_model}' sem cota/indisponível; aplicando fallback automático para '{worker_model}'...",
+        )
+        used_model = worker_model
+        tese = extract_text(get_llm(use_leao=False).invoke(prompt))
+
+    log_agent("LEAO", f"Tese final concluída (modelo: {used_model}) | Fontes: {', '.join(fontes) if fontes else 'relatórios internos'}")
+    summary = (
+        f"Tese final consolidada ({used_model}) com contexto macro (^GSPC, BRL=X)."
+        if macro
+        else f"Tese final consolidada ({used_model})."
+    )
     event = make_event("leao", "estacao_leao", "done", summary, short_source_label(fontes))
     return {"tese_final_leao": tese, "fontes_dados": {"leao": fontes}, "event_log": [event]}

@@ -8,7 +8,7 @@ import streamlit as st
 from agents import classify_source_tags, get_model_name
 from graph import build_graph
 from main import AGENT_LABELS, make_initial_state, save_report
-from office_view import build_live_payload, render_office
+from office_view import build_live_payload, build_stage_payload, render_office
 from tools.db import check_db_connection, is_db_configured, list_recent_runs, load_run_from_db, save_run_to_db
 from tools.mcp_client import is_mcp_enabled
 
@@ -26,14 +26,6 @@ TAG_COLORS = {
     "MCP": "blue",
     "API direta": "green",
     "RPC": "orange",
-}
-
-STAGE_LABELS = {
-    "radar": "Radar varrendo mercado 24h...",
-    "analista": "Analista calculando indicadores (RSI/EMA/TVL)...",
-    "rastreador": "Rastreador monitorando order book e baleias...",
-    "reuniao": "Comitê debatendo na Sala de Reuniões...",
-    "leao": "Leão consolidando a tese final...",
 }
 
 AGENT_DISPLAY = {
@@ -65,6 +57,17 @@ def _merge_stream_state(acc: dict[str, Any], node_update: dict[str, Any]) -> Non
             acc[key] = value
 
 
+def _next_live_stage(completed: list[str]) -> str:
+    done = set(completed)
+    if "radar" not in done:
+        return "radar"
+    if "analista" not in done or "rastreador" not in done:
+        return "parallel"
+    if "reuniao" not in done:
+        return "reuniao"
+    return "leao"
+
+
 with st.sidebar:
     st.header("Configurações da Rodada")
     budget = st.number_input("Meta de moedas (budget)", min_value=1, max_value=1_000_000, value=100, step=10)
@@ -85,17 +88,36 @@ with st.sidebar:
     run_btn = st.button("Executar Análise", type="primary", use_container_width=True)
 
 progress_slot = st.empty()
+tab_office, tab_reports = st.tabs(["Escritório Virtual", "Relatórios & Debate"])
+
+with tab_office:
+    caption_slot = st.empty()
+    office_slot = st.empty()
 
 if run_btn:
     if not os.getenv("GOOGLE_API_KEY", "").strip():
-        st.error("GOOGLE_API_KEY não configurada. Copie `.env.example` para `.env` e adicione sua chave.")
+        progress_slot.error("GOOGLE_API_KEY não configurada. Copie `.env.example` para `.env` e adicione sua chave.")
     else:
         os.environ["USE_MCP"] = "true" if use_mcp else "false"
         accumulated = make_initial_state(int(budget))
         current_stage = "radar"
         completed_stages: list[str] = []
+        prev_positions = {"radar": "home", "analista": "home", "rastreador": "home", "leao": "home"}
 
+        # Show Radar walking out of the lounge immediately when the run starts
+        initial_stage_payload = build_stage_payload(
+            stage="radar",
+            accumulated=accumulated,
+            completed_nodes=completed_stages,
+            budget=int(budget),
+            prev_positions=prev_positions,
+        )
+        prev_positions = {k: v["pos"] for k, v in initial_stage_payload["agents_live"].items()}
         progress_slot.info("Estágio atual: **Radar** iniciando varredura...")
+        caption_slot.caption("Execução ao vivo — acompanhe os agentes se movendo entre as estações.")
+        with office_slot.container():
+            render_office(initial_stage_payload, height=620)
+
         try:
             app_graph = build_graph()
             for update in app_graph.stream(accumulated, stream_mode="updates"):
@@ -105,8 +127,23 @@ if run_btn:
                         _merge_stream_state(accumulated, node_output)
                     if node_name not in completed_stages:
                         completed_stages.append(node_name)
-                    done_txt = " → ".join(s.upper() for s in completed_stages)
-                    progress_slot.info(f"Progresso: `{done_txt}`")
+
+                done_txt = " → ".join(s.upper() for s in completed_stages)
+                progress_slot.info(f"Progresso: `{done_txt}`")
+
+                if "leao" not in completed_stages:
+                    next_stage = _next_live_stage(completed_stages)
+                    current_stage = next_stage
+                    stage_payload = build_stage_payload(
+                        stage=next_stage,
+                        accumulated=accumulated,
+                        completed_nodes=completed_stages,
+                        budget=int(budget),
+                        prev_positions=prev_positions,
+                    )
+                    prev_positions = {k: v["pos"] for k, v in stage_payload["agents_live"].items()}
+                    with office_slot.container():
+                        render_office(stage_payload, height=620)
 
             report_path = save_report(
                 accumulated.get("tese_final_leao", ""),
@@ -134,21 +171,20 @@ report_path = st.session_state.get("last_report_path")
 last_error = st.session_state.get("last_error")
 active_budget = int(st.session_state.get("last_budget", budget))
 
-tab_office, tab_reports = st.tabs(["Escritório Virtual", "Relatórios & Debate"])
-
 with tab_office:
     if not result and not last_error:
-        st.caption(
+        caption_slot.caption(
             "Os 4 agentes aguardam na Sala de Descanso. Clique em **Executar Análise** na barra lateral "
             "ou use **Simular Escritório** abaixo para testar o fluxo sem gastar API."
         )
     elif result and not last_error:
         ev_count = len(result.get("event_log") or [])
         debate_count = len(result.get("debate_reuniao") or [])
-        st.caption(f"Última rodada: {ev_count} eventos • {debate_count} falas na Sala de Reuniões • Meta: {active_budget} un.")
+        caption_slot.caption(f"Última rodada: {ev_count} eventos • {debate_count} falas na Sala de Reuniões • Meta: {active_budget} un.")
 
     payload = build_live_payload(result=result, budget=active_budget, error_info=last_error)
-    render_office(payload, height=620)
+    with office_slot.container():
+        render_office(payload, height=620)
 
 with tab_reports:
     with st.expander("🗄️ Histórico de Rodadas (Supabase)", expanded=False):

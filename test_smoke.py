@@ -13,8 +13,9 @@ from agents.radar import fetch_top_candidates
 from agents.rastreador import fetch_whale_snapshot
 from graph import build_graph
 from main import make_initial_state, save_report
-from office_view import build_live_payload, build_office_html, build_simulation_payload
+from office_view import build_live_payload, build_office_html, build_simulation_payload, build_stage_payload
 from agents.reuniao import _parse_debate_json
+from agents.leao import leao_node
 from tools.db import is_db_configured, list_recent_runs, load_run_from_db, save_run_to_db
 from tools.market_apis import (
     fetch_coingecko_trending,
@@ -195,6 +196,13 @@ def main() -> None:
     fb_debate = _parse_debate_json("texto sem json nenhum", state["top_coins"], 100)
     assert len(fb_debate) == 4 and fb_debate[-1]["agent"] == "leao"
 
+    # Verify live_stage payloads for real-time transitions during graph.stream()
+    for stage_name in ("radar", "parallel", "reuniao", "leao"):
+        sp = build_stage_payload(stage_name, state, completed_nodes=["radar"], budget=100)
+        assert sp["mode"] == "live_stage" and sp["stage"] == stage_name
+        sh = build_office_html(sp)
+        assert "showLiveStage" in sh and "live_stage" in sh
+
     # Verify office_view HTML generation for idle, live, and simulation + safe script escaping
     for payload in (
         build_live_payload(None, budget=100),
@@ -223,6 +231,34 @@ def main() -> None:
         assert "Tese Final Mock" in content
 
     print(f"[OK] Grafo paralelo + reuniao + event_log + office_view, fontes_dados ({list(fontes.keys())}), roteamento {calls} e relatório verificados.")
+
+    # Verify automatic fallback in leao_node when LEAO_MODEL hits 429 RESOURCE_EXHAUSTED
+    class _QuotaFailLLM:
+        def invoke(self, _prompt: str):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: free_tier quota limit: 0 for gemini-4-carbon")
+
+    fb_calls: list[str] = []
+
+    class _SimpleFallbackLLM:
+        def invoke(self, _prompt: str):
+            return _FakeResponse("Tese fallback Free Tier OK.")
+
+    def _quota_fake_llm_obj(use_leao: bool = False):
+        if use_leao:
+            fb_calls.append("leao_fail")
+            return _QuotaFailLLM()
+        fb_calls.append("worker_fallback")
+        return _SimpleFallbackLLM()
+
+    with (
+        patch.dict(os.environ, {"WORKER_MODEL": "gemini-helium", "LEAO_MODEL": "gemini-4-carbon"}),
+        patch("agents.leao.get_llm", side_effect=_quota_fake_llm_obj),
+        patch("agents.leao.fetch_macro_context", return_value={}),
+    ):
+        fb_res = leao_node(state)
+    assert fb_calls == ["leao_fail", "worker_fallback"], f"Fallback inesperado: {fb_calls}"
+    assert "Tese fallback Free Tier OK." in fb_res["tese_final_leao"]
+    print("[OK] Fallback automático 429 Free Tier do Leão verificado.")
 
     # 5. Supabase schema + tools/db.py (unconfigured no-op + mocked PostgREST round-trip)
     schema_path = Path(__file__).resolve().parent / "supabase" / "schema.sql"

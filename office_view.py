@@ -226,6 +226,108 @@ def build_live_payload(
     }
 
 
+def build_stage_payload(
+    stage: str,
+    accumulated: dict[str, Any],
+    completed_nodes: list[str],
+    budget: int = 100,
+    prev_positions: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Builds a live_stage payload so agents visibly walk & emit particles during graph.stream()."""
+    base = build_live_payload(accumulated, budget=budget, error_info=None)
+    done = set(completed_nodes)
+    top_coins = accumulated.get("top_coins") or []
+    top_label = ", ".join(str(c.get("symbol", "")) for c in top_coins[:3] if c.get("symbol")) or "Top 3"
+    debate = accumulated.get("debate_reuniao") or []
+    consensus_coin = str(debate[-1].get("coin", "")).upper() if debate else ""
+    consensus_qty = int(debate[-1].get("quantity") or budget) if debate else budget
+
+    prev = dict(
+        prev_positions
+        or {"radar": "home", "analista": "home", "rastreador": "home", "leao": "home"}
+    )
+
+    if stage == "radar":
+        phase_label = "Ao vivo • 1/4 Radar varrendo mercado 24h..."
+        active_rooms = ["estacao_radar"]
+        flowing_tracks = ["track-lounge-radar"]
+        screen = {"coin": "EM ANÁLISE", "sub": "Radar buscando Top 3..."}
+        agents_live = {
+            "radar": {"status": "working", "pos": "work", "bubble": "Varrendo altas 24h e custo em BRL..."},
+            "analista": {"status": "idle", "pos": "home", "bubble": ""},
+            "rastreador": {"status": "idle", "pos": "home", "bubble": ""},
+            "leao": {"status": "idle", "pos": "home", "bubble": ""},
+        }
+    elif stage == "parallel":
+        phase_label = "Ao vivo • 2/4 Analista || Rastreador em paralelo..."
+        active_rooms = []
+        flowing_tracks = []
+        if "analista" not in done:
+            active_rooms.append("estacao_analista")
+            flowing_tracks.append("track-radar-analista")
+        if "rastreador" not in done:
+            active_rooms.append("estacao_rastreador")
+            flowing_tracks.append("track-radar-rastreador")
+        screen = {"coin": "EM ANÁLISE", "sub": f"Top 3: {top_label}"}
+        agents_live = {
+            "radar": {"status": "done", "pos": "home", "bubble": f"Enviadas: {top_label}"},
+            "analista": (
+                {"status": "done", "pos": "home", "bubble": "Indicadores prontos!"}
+                if "analista" in done
+                else {"status": "working", "pos": "work", "bubble": "Calculando RSI 14, EMA 20/50 e TVL..."}
+            ),
+            "rastreador": (
+                {"status": "done", "pos": "home", "bubble": "Order book pronto!"}
+                if "rastreador" in done
+                else {"status": "working", "pos": "work", "bubble": "Rastreando order book e baleias..."}
+            ),
+            "leao": {"status": "idle", "pos": "home", "bubble": ""},
+        }
+    elif stage == "reuniao":
+        phase_label = "Ao vivo • 3/4 Comitê debatendo na Sala de Reuniões..."
+        active_rooms = ["sala_reunioes"]
+        flowing_tracks = ["track-analista-reuniao", "track-rastreador-reuniao"]
+        screen = {"coin": "REUNIÃO", "sub": "Debate em andamento..."}
+        agents_live = {
+            "radar": {"status": "meeting", "pos": "meeting", "bubble": f"Defendendo {top_label}"},
+            "analista": {"status": "meeting", "pos": "meeting", "bubble": "Cruzando RSI, EMA e TVL..."},
+            "rastreador": {"status": "meeting", "pos": "meeting", "bubble": "Avaliando liquidez e baleias..."},
+            "leao": {"status": "meeting", "pos": "meeting", "bubble": "Buscando consenso de compra..."},
+        }
+    else:  # "leao"
+        phase_label = "Ao vivo • 4/4 Leão consolidando a tese final..."
+        active_rooms = ["estacao_leao"]
+        flowing_tracks = ["track-reuniao-leao"]
+        screen = {
+            "coin": consensus_coin or "DECIDINDO",
+            "sub": f"Consolidando tese ({consensus_qty} un.)..." if consensus_coin else "Redigindo tese final...",
+        }
+        agents_live = {
+            "radar": {"status": "done", "pos": "home", "bubble": ""},
+            "analista": {"status": "done", "pos": "home", "bubble": ""},
+            "rastreador": {"status": "done", "pos": "home", "bubble": ""},
+            "leao": {
+                "status": "working",
+                "pos": "work",
+                "bubble": (
+                    f"Redigindo tese final: {consensus_coin} ({consensus_qty} un.)..."
+                    if consensus_coin
+                    else "Consolidando relatórios + macro..."
+                ),
+            },
+        }
+
+    base["mode"] = "live_stage"
+    base["stage"] = stage
+    base["phase_label"] = phase_label
+    base["active_rooms"] = active_rooms
+    base["flowing_tracks"] = flowing_tracks
+    base["screen"] = screen
+    base["prev_positions"] = prev
+    base["agents_live"] = agents_live
+    return base
+
+
 def build_office_html(payload: dict[str, Any]) -> str:
     # Escape closing script sequences safely before embedding JSON in <script>
     payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -975,7 +1077,10 @@ def build_office_html(payload: dict[str, Any]) -> str:
   }}
 
   function clearTimers() {{
-    state.timers.forEach((t) => clearTimeout(t));
+    state.timers.forEach((t) => {{
+      clearTimeout(t);
+      clearInterval(t);
+    }});
     state.timers = [];
   }}
 
@@ -1412,8 +1517,58 @@ def build_office_html(payload: dict[str, Any]) -> str:
     drawer.showModal();
   }}
 
+  function showLiveStage(data) {{
+    clearTimers();
+    const TRACK_COLORS = {{
+      "track-lounge-radar": "#22c55e",
+      "track-radar-analista": "#06b6d4",
+      "track-radar-rastreador": "#8b5cf6",
+      "track-analista-reuniao": "#38bdf8",
+      "track-rastreador-reuniao": "#38bdf8",
+      "track-reuniao-leao": "#f59e0b",
+    }};
+
+    phasePill.textContent = data.phase_label || "Em execução...";
+    setRoomActive(data.active_rooms || [], null);
+    const tracks = data.flowing_tracks || [];
+    setFlowingTracks(tracks);
+
+    const scr = data.screen || {{ coin: "EM ANÁLISE", sub: "Processando..." }};
+    updateLeaoScreen(scr.coin, scr.sub);
+
+    // Jump avatars to previous room without transition, then smoothly glide to live target
+    const prevPos = data.prev_positions || {{}};
+    Object.entries(AGENTS).forEach(([key, meta]) => {{
+      const pName = prevPos[key] || "home";
+      const pCoords = meta[pName] || meta.home;
+      const g = avatarEls[key].g;
+      g.style.transition = "none";
+      g.style.transform = `translate(${{pCoords.x}}px, ${{pCoords.y}}px)`;
+    }});
+
+    const target = data.agents_live || {{}};
+    requestAnimationFrame(() => {{
+      requestAnimationFrame(() => {{
+        Object.keys(AGENTS).forEach((key) => {{
+          avatarEls[key].g.style.transition = "";
+        }});
+        setAgents(target);
+      }});
+    }});
+
+    // Emit periodic data particles while the real backend node is executing
+    const emitPulse = () => tracks.forEach((t) => spawnParticles(t, TRACK_COLORS[t] || "#38bdf8"));
+    emitPulse();
+    if (tracks.length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {{
+      const intervalId = setInterval(emitPulse, 2000);
+      state.timers.push(intervalId);
+    }}
+  }}
+
   initDOM();
-  if (INITIAL.mode === "idle") {{
+  if (INITIAL.mode === "live_stage") {{
+    showLiveStage(INITIAL);
+  }} else if (INITIAL.mode === "idle") {{
     showIdle();
   }} else if (INITIAL.mode === "error" && !INITIAL.event_log.length) {{
     showFinalState(INITIAL);
