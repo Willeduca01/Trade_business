@@ -10,6 +10,14 @@ from tools.mcp_client import is_mcp_enabled
 
 load_dotenv()
 
+# Sync Streamlit Cloud secrets (TOML) into os.environ when present
+try:
+    for _key, _value in st.secrets.items():
+        if isinstance(_value, (str, int, float, bool)) and _key not in os.environ:
+            os.environ[_key] = str(_value)
+except Exception:
+    pass
+
 TAG_COLORS = {
     "MCP": "blue",
     "API direta": "green",

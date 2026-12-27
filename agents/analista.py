@@ -3,12 +3,37 @@ import os
 from typing import Any
 
 import pandas as pd
-import pandas_ta as ta
 import requests
+
+try:
+    import pandas_ta as ta
+except ImportError:
+    ta = None
 
 from agents import AgentState, extract_text, get_exchange, get_llm, get_model_name, log_agent
 from tools.market_apis import fetch_defillama_protocol_health
 from tools.mcp_client import query_mcp_servers
+
+
+def _compute_indicators(df: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series, pd.Series]:
+    if ta is not None:
+        return (
+            ta.rsi(df["close"], length=14),
+            ta.ema(df["close"], length=20),
+            ta.ema(df["close"], length=50),
+            ta.sma(df["volume"], length=20),
+        )
+
+    # Pure-pandas fallback for Python 3.14+ where numba/pandas-ta cannot build
+    delta = df["close"].diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+    rs = gain / loss.replace(0, float("nan"))
+    rsi_14 = (100.0 - (100.0 / (1.0 + rs))).fillna(100.0)
+    ema_20 = df["close"].ewm(span=20, min_periods=20, adjust=False).mean()
+    ema_50 = df["close"].ewm(span=50, min_periods=50, adjust=False).mean()
+    vol_sma_20 = df["volume"].rolling(window=20).mean()
+    return rsi_14, ema_20, ema_50, vol_sma_20
 
 
 def fetch_technical_snapshot(exchange: Any, symbol: str) -> dict[str, Any]:
@@ -17,10 +42,7 @@ def fetch_technical_snapshot(exchange: Any, symbol: str) -> dict[str, Any]:
     if len(df) < 55:
         raise RuntimeError(f"Poucas velas ({len(df)}) retornadas para {symbol}.")
 
-    df["rsi_14"] = ta.rsi(df["close"], length=14)
-    df["ema_20"] = ta.ema(df["close"], length=20)
-    df["ema_50"] = ta.ema(df["close"], length=50)
-    df["vol_sma_20"] = ta.sma(df["volume"], length=20)
+    df["rsi_14"], df["ema_20"], df["ema_50"], df["vol_sma_20"] = _compute_indicators(df)
 
     last = df.iloc[-1]
     prev = df.iloc[-2]
@@ -133,7 +155,8 @@ def analista_node(state: AgentState) -> dict[str, Any]:
     )
     fontes.extend(mcp_sources)
 
-    exchange = get_exchange()
+    exchanges: dict[str, Any] = {}
+    used_exchanges: list[str] = []
     fundamentals = _fetch_coingecko_fundamentals([c["base"] for c in top_coins])
     if fundamentals:
         fontes.append("API direta (CoinGecko)")
@@ -142,13 +165,19 @@ def analista_node(state: AgentState) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     for coin in top_coins:
         symbol = coin["symbol"]
+        ex_id = str(coin.get("exchange") or "binance")
+        if ex_id not in exchanges:
+            exchanges[ex_id] = get_exchange(ex_id)
+        if ex_id not in used_exchanges:
+            used_exchanges.append(ex_id)
         try:
-            tech = fetch_technical_snapshot(exchange, symbol)
+            tech = fetch_technical_snapshot(exchanges[ex_id], symbol)
             tvl_health = fetch_defillama_protocol_health(coin["base"])
             if tvl_health:
                 defillama_hits += 1
             entry = {
                 "symbol": symbol,
+                "exchange": ex_id,
                 "custo_meta_usdt": coin.get("custo_meta_usdt"),
                 "custo_meta_brl": coin.get("custo_meta_brl"),
                 "change_24h_pct": coin.get("change_24h_pct"),
@@ -161,7 +190,9 @@ def analista_node(state: AgentState) -> dict[str, Any]:
             entry = {"symbol": symbol, "erro": str(exc)}
         results.append(entry)
 
-    fontes.append("API direta (ccxt Binance OHLCV + pandas-ta)")
+    ex_label = ", ".join(used_exchanges) or "binance"
+    ta_engine = "pandas-ta" if ta is not None else "pandas"
+    fontes.append(f"API direta (ccxt {ex_label} OHLCV + {ta_engine})")
     if defillama_hits > 0:
         fontes.append("API direta (DeFiLlama TVL)")
 

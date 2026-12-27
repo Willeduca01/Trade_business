@@ -3,7 +3,7 @@ langchain-google-genai
 langchain-mcp-adapters
 ccxt
 pandas>=2.3.2,<3
-pandas-ta>=0.4.71b0
+pandas-ta>=0.4.71b0; python_version < "3.14"
 requests
 python-dotenv
 web3

@@ -132,19 +132,26 @@ def rastreador_node(state: AgentState) -> dict[str, Any]:
     )
     fontes.extend(mcp_sources)
 
-    exchange = get_exchange()
+    exchanges: dict[str, Any] = {}
     defillama_hits = 0
     results: list[dict[str, Any]] = []
+    used_exchanges: list[str] = []
     for coin in top_coins:
         symbol = coin["symbol"]
+        ex_id = str(coin.get("exchange") or "binance")
+        if ex_id not in exchanges:
+            exchanges[ex_id] = get_exchange(ex_id)
+        if ex_id not in used_exchanges:
+            used_exchanges.append(ex_id)
         try:
-            snapshot = fetch_whale_snapshot(exchange, symbol)
+            snapshot = fetch_whale_snapshot(exchanges[ex_id], symbol)
             liquidity_flow = fetch_defillama_liquidity_flow(coin["base"])
             if liquidity_flow:
                 defillama_hits += 1
             results.append(
                 {
                     "symbol": symbol,
+                    "exchange": ex_id,
                     **snapshot,
                     "fluxo_liquidez_defillama": liquidity_flow or "indisponível",
                 }
@@ -153,7 +160,8 @@ def rastreador_node(state: AgentState) -> dict[str, Any]:
             log_agent("RASTREADOR", f"Erro ao rastrear {symbol}: {exc}")
             results.append({"symbol": symbol, "erro": str(exc)})
 
-    fontes.append("API direta (ccxt Binance Order Book/Trades)")
+    ex_label = ", ".join(used_exchanges) or "binance"
+    fontes.append(f"API direta (ccxt {ex_label} Order Book/Trades)")
     if defillama_hits > 0:
         fontes.append("API direta (DeFiLlama Liquidez)")
 

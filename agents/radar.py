@@ -28,6 +28,7 @@ STABLE_AND_FIAT_BASES = {
 LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 MIN_QUOTE_VOLUME_USDT = 1_000_000.0
 TOP_CANDIDATES_LIMIT = 10
+EXCHANGE_FALLBACK_ORDER = ("binance", "binanceus", "kraken")
 
 
 def _get_usdt_brl_rate(tickers: dict[str, Any]) -> tuple[float, str]:
@@ -38,7 +39,7 @@ def _get_usdt_brl_rate(tickers: dict[str, Any]) -> tuple[float, str]:
     usdt_brl = tickers.get("USDT/BRL", {})
     last = usdt_brl.get("last")
     if last and last > 0:
-        return float(last), "ccxt (Binance USDT/BRL)"
+        return float(last), "ccxt (USDT/BRL)"
 
     try:
         resp = requests.get(
@@ -52,7 +53,31 @@ def _get_usdt_brl_rate(tickers: dict[str, Any]) -> tuple[float, str]:
             return float(rate), "CoinGecko (USDT/BRL)"
     except Exception as exc:
         log_agent("RADAR", f"Aviso: fallback USDT/BRL falhou ({exc}).")
-    raise RuntimeError("Não foi possível obter a cotação USD/BRL via yfinance, Binance ou CoinGecko.")
+    raise RuntimeError("Não foi possível obter a cotação USD/BRL via yfinance, exchange ou CoinGecko.")
+
+
+def _ticker_metrics(ticker: dict[str, Any]) -> tuple[float, float, float] | None:
+    price = ticker.get("last")
+    if price is None or float(price) <= 0:
+        return None
+    price_f = float(price)
+
+    pct = ticker.get("percentage")
+    if pct is None:
+        open_price = ticker.get("open")
+        if open_price and float(open_price) > 0:
+            pct = ((price_f - float(open_price)) / float(open_price)) * 100.0
+        else:
+            return None
+
+    quote_vol = ticker.get("quoteVolume")
+    if quote_vol is None:
+        base_vol = ticker.get("baseVolume")
+        if base_vol is None:
+            return None
+        quote_vol = float(base_vol) * price_f
+
+    return price_f, float(pct), float(quote_vol)
 
 
 def _is_valid_spot_candidate(symbol: str, ticker: dict[str, Any]) -> bool:
@@ -64,45 +89,60 @@ def _is_valid_spot_candidate(symbol: str, ticker: dict[str, Any]) -> bool:
     if any(base.endswith(suffix) and len(base) > len(suffix) for suffix in LEVERAGED_SUFFIXES):
         return False
 
-    price = ticker.get("last")
-    pct = ticker.get("percentage")
-    quote_vol = ticker.get("quoteVolume")
-    if price is None or pct is None or quote_vol is None:
+    metrics = _ticker_metrics(ticker)
+    if metrics is None:
         return False
-    return float(price) > 0 and float(quote_vol) >= MIN_QUOTE_VOLUME_USDT
+    price_f, _, quote_vol = metrics
+    return price_f > 0 and quote_vol >= MIN_QUOTE_VOLUME_USDT
 
 
 def fetch_top_candidates(
     budget: int,
     limit: int = TOP_CANDIDATES_LIMIT,
-) -> tuple[float, list[dict[str, Any]], str]:
-    exchange = get_exchange()
-    tickers = exchange.fetch_tickers()
+) -> tuple[float, list[dict[str, Any]], str, str]:
+    tickers: dict[str, Any] = {}
+    exchange_id = ""
+    last_error: Exception | None = None
+
+    for candidate_ex in EXCHANGE_FALLBACK_ORDER:
+        try:
+            exchange = get_exchange(candidate_ex)
+            tickers = exchange.fetch_tickers()
+            exchange_id = candidate_ex
+            break
+        except Exception as exc:
+            last_error = exc
+            log_agent("RADAR", f"Exchange '{candidate_ex}' indisponível ({exc}). Tentando fallback...")
+
+    if not exchange_id:
+        raise RuntimeError(f"Nenhuma exchange pública acessível ({last_error}).")
+
     usdt_brl, brl_source = _get_usdt_brl_rate(tickers)
 
     rows: list[dict[str, Any]] = []
     for symbol, ticker in tickers.items():
         if not _is_valid_spot_candidate(symbol, ticker):
             continue
-        price_usdt = float(ticker["last"])
+        price_usdt, pct_24h, quote_vol = _ticker_metrics(ticker)  # type: ignore[misc]
         price_brl = price_usdt * usdt_brl
         rows.append(
             {
                 "symbol": symbol,
                 "base": symbol.split("/", 1)[0],
+                "exchange": exchange_id,
                 "price_usdt": price_usdt,
                 "price_brl": price_brl,
                 "custo_meta_usdt": price_usdt * budget,
                 "custo_meta_brl": price_brl * budget,
-                "change_24h_pct": float(ticker["percentage"]),
-                "volume_24h_usdt": float(ticker["quoteVolume"]),
+                "change_24h_pct": pct_24h,
+                "volume_24h_usdt": quote_vol,
             }
         )
 
     rows.sort(key=lambda item: item["change_24h_pct"], reverse=True)
     if len(rows) < 3:
-        raise RuntimeError(f"Apenas {len(rows)} candidatas elegíveis encontradas na Binance.")
-    return usdt_brl, rows[:limit], brl_source
+        raise RuntimeError(f"Apenas {len(rows)} candidatas elegíveis encontradas em {exchange_id}.")
+    return usdt_brl, rows[:limit], brl_source, exchange_id
 
 
 def _parse_top3(text: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -146,15 +186,15 @@ def radar_node(state: AgentState) -> dict[str, Any]:
     )
     fontes.extend(mcp_sources)
 
-    usdt_brl, candidates, brl_source = fetch_top_candidates(budget=budget)
-    fontes.append("API direta (ccxt Binance)")
+    usdt_brl, candidates, brl_source, exchange_id = fetch_top_candidates(budget=budget)
+    fontes.append(f"API direta (ccxt {exchange_id})")
     fontes.append(f"API direta ({brl_source})")
 
     trending = fetch_coingecko_trending(limit=10)
     if trending:
         fontes.append("API direta (CoinGecko trending)")
 
-    log_agent("RADAR", f"USD/BRL = {usdt_brl:.4f} via {brl_source}. Top {len(candidates)} candidatas coletadas.")
+    log_agent("RADAR", f"USD/BRL = {usdt_brl:.4f} via {brl_source} | Exchange: {exchange_id}. Top {len(candidates)} candidatas coletadas.")
 
     payload = json.dumps(candidates, indent=2, ensure_ascii=False)
     trending_block = (

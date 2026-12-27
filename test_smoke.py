@@ -112,16 +112,24 @@ def main() -> None:
         f"DeFiLlama UNI TVL=${uni_health['tvl_usd']:,.0f}, CoinGecko trending={len(trending)} itens."
     )
 
-    usdt_brl, candidates, brl_source = fetch_top_candidates(budget=100, limit=10)
+    usdt_brl, candidates, brl_source, exchange_id = fetch_top_candidates(budget=100, limit=10)
     assert usdt_brl > 0 and len(candidates) >= 3
     sample_symbol = candidates[0]["symbol"]
-    exchange = get_exchange()
+    exchange = get_exchange(exchange_id)
     tech = fetch_technical_snapshot(exchange, sample_symbol)
     for key in ("rsi_14", "ema_20", "ema_50", "volume_sma_20"):
         assert tech[key] == tech[key], f"{key} retornou NaN"
+
+    # Parity check between pandas-ta and pure-pandas fallback (used on Python 3.14+)
+    with patch("agents.analista.ta", None):
+        tech_pd = fetch_technical_snapshot(exchange, sample_symbol)
+    assert abs(tech["rsi_14"] - tech_pd["rsi_14"]) < 0.05, f"RSI divergiu: {tech['rsi_14']} vs {tech_pd['rsi_14']}"
+    assert abs(tech["ema_20"] - tech_pd["ema_20"]) <= max(0.01, tech["ema_20"] * 0.001)
+    assert abs(tech["ema_50"] - tech_pd["ema_50"]) <= max(0.01, tech["ema_50"] * 0.001)
+
     whale = fetch_whale_snapshot(exchange, sample_symbol)
     assert 0.0 <= whale["order_book"]["bid_share_pct"] <= 100.0
-    print(f"[OK] Binance/pandas-ta/orderbook: {sample_symbol} (RSI={tech['rsi_14']}, USD/BRL={usdt_brl:.4f} via {brl_source})")
+    print(f"[OK] {exchange_id}/pandas-ta+fallback/orderbook: {sample_symbol} (RSI={tech['rsi_14']}/{tech_pd['rsi_14']}, USD/BRL={usdt_brl:.4f} via {brl_source})")
 
     # 3. RPC layer: unconfigured -> (None, []), live EVM public RPC, mocked Solana RPC
     with patch.dict(os.environ, {"EVM_RPC_URL": "", "SOLANA_RPC_URL": ""}, clear=False):

@@ -50,8 +50,9 @@ def log_agent(agent: str, message: str) -> None:
     print(f"[{timestamp}] [{agent}] {message}", flush=True)
 
 
-def get_exchange() -> ccxt.binance:
-    return ccxt.binance({"enableRateLimit": True, "timeout": 15000})
+def get_exchange(exchange_id: str = "binance") -> ccxt.Exchange:
+    exchange_cls = getattr(ccxt, exchange_id)
+    return exchange_cls({"enableRateLimit": True, "timeout": 15000})
 
 
 def get_model_name(use_leao: bool = False) -> str:
